@@ -533,7 +533,7 @@ config HTTP_SERVER_COMPLETE_STATUS_PHRASES
 
 endif
 
-# Hidden option for the HTTP/3 frame code shared by the HTTP/3 implementations
+# Hidden option for the HTTP/3 frame and QPACK code shared by the HTTP/3 implementations
 config HTTP3_COMMON
 	bool
 
@@ -558,4 +558,10 @@ module = NET_HTTP_SERVER
 module-dep = NET_LOG
 module-str = Log level for HTTP server library
 module-help = Enables HTTP server code to output debug messages.
+source "subsys/net/Kconfig.template.log_config.net"
+
+module = NET_HTTP_HPACK
+module-dep = NET_LOG
+module-str = Log level for HTTP header compression
+module-help = Enables the Huffman coder of HPACK and QPACK to output debug messages.
 source "subsys/net/Kconfig.template.log_config.net"

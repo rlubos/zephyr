@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include "qpack_internal.h"
 #include "server_internal.h"
 
 #include <errno.h>
