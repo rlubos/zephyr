@@ -6,4 +6,7 @@ project(http3_common)
 
 target_include_directories(app PRIVATE ${ZEPHYR_BASE}/subsys/net/lib/http)
 
-target_sources(app PRIVATE src/frame.c)
+target_sources(app PRIVATE
+  src/frame.c
+  src/qpack.c
+)
