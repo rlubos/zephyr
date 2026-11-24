@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# The shared HTTP/3 code is tested on its own, without the HTTP/3 server
+config TEST_HTTP3_COMMON
+	bool
+	default y
+	select HTTP3_COMMON
+
+source "Kconfig.zephyr"
