@@ -26,50 +26,12 @@
 
 LOG_MODULE_DECLARE(net_http_server, CONFIG_NET_HTTP_SERVER_LOG_LEVEL);
 
+#include "headers/http3_internal.h"
 #include "headers/server_internal.h"
 
 /* Huffman decoder from http_huffman.c (same table used by HPACK and QPACK) */
 int http_hpack_huffman_decode(const uint8_t *encoded_buf, size_t encoded_len,
 			      uint8_t *buf, size_t buflen);
-
-/* HTTP/3 frame types (RFC 9114 Section 7.2) */
-#define H3_FRAME_DATA           0x00
-#define H3_FRAME_HEADERS        0x01
-#define H3_FRAME_CANCEL_PUSH    0x03
-#define H3_FRAME_SETTINGS       0x04
-#define H3_FRAME_PUSH_PROMISE   0x05
-#define H3_FRAME_GOAWAY         0x07
-#define H3_FRAME_MAX_PUSH_ID    0x0d
-
-/* HTTP/3 Settings identifiers (RFC 9114 Section 7.2.4.1) */
-#define H3_SETTINGS_QPACK_MAX_TABLE_CAPACITY  0x01
-#define H3_SETTINGS_MAX_FIELD_SECTION_SIZE    0x06
-#define H3_SETTINGS_QPACK_BLOCKED_STREAMS     0x07
-
-/* HTTP/3 unidirectional stream types (RFC 9114 Section 6.2) */
-#define H3_UNI_STREAM_CONTROL        0x00
-#define H3_UNI_STREAM_PUSH           0x01
-#define H3_UNI_STREAM_QPACK_ENCODER  0x02
-#define H3_UNI_STREAM_QPACK_DECODER  0x03
-
-/* HTTP/3 error codes (RFC 9114 Section 8.1) */
-#define H3_NO_ERROR                  0x0100
-#define H3_GENERAL_PROTOCOL_ERROR    0x0101
-#define H3_INTERNAL_ERROR            0x0102
-#define H3_STREAM_CREATION_ERROR     0x0103
-#define H3_CLOSED_CRITICAL_STREAM    0x0104
-#define H3_FRAME_UNEXPECTED          0x0105
-#define H3_FRAME_ERROR               0x0106
-#define H3_EXCESSIVE_LOAD            0x0107
-#define H3_ID_ERROR                  0x0108
-#define H3_SETTINGS_ERROR            0x0109
-#define H3_MISSING_SETTINGS          0x010a
-#define H3_REQUEST_REJECTED          0x010b
-#define H3_REQUEST_CANCELLED         0x010c
-#define H3_REQUEST_INCOMPLETE        0x010d
-#define H3_MESSAGE_ERROR             0x010e
-#define H3_CONNECT_ERROR             0x010f
-#define H3_VERSION_FALLBACK          0x0110
 
 /* QPACK error codes (RFC 9204 Section 6) */
 #define QPACK_DECOMPRESSION_FAILED   0x0200
@@ -108,11 +70,6 @@ int http_hpack_huffman_decode(const uint8_t *encoded_buf, size_t encoded_len,
  * 2 (QPACK prefix) + ~128 bytes of encoded headers should suffice.
  */
 #define H3_MAX_HEADER_BUF_SIZE  192
-
-/* Maximum size of a varint-encoded frame header (type + length).
- * Each varint can be up to 8 bytes, so 16 max.
- */
-#define H3_FRAME_HEADER_MAX_SIZE 16
 
 /* Maximum size of a Huffman decoded string */
 #define H3_HUFFMAN_DECODE_BUF_SIZE 256
@@ -429,130 +386,6 @@ static int h3_recv_peer_uni_stream_data(struct h3_uni_stream_rx_ctx *rx_ctx, int
 	rx_ctx->data_len += (size_t)len;
 
 	return (int)len;
-}
-
-/**
- * Parse a QUIC variable-length integer (RFC 9000 Section 16).
- *
- * @param buf    Input buffer.
- * @param buflen Available bytes in buffer.
- * @param value  Output: parsed integer value.
- *
- * @return Number of bytes consumed, or -EINVAL on error.
- */
-static int h3_parse_varint(const uint8_t *buf, size_t buflen, uint64_t *value)
-{
-	uint8_t prefix;
-	int len;
-
-	if (buflen == 0) {
-		return -EINVAL;
-	}
-
-	prefix = buf[0] >> 6;
-	len = 1 << prefix;
-
-	if ((size_t)len > buflen) {
-		return -EINVAL;
-	}
-
-	*value = buf[0] & (0x3f);
-
-	for (int i = 1; i < len; i++) {
-		*value = (*value << 8) | buf[i];
-	}
-
-	return len;
-}
-
-/**
- * Encode a QUIC variable-length integer (RFC 9000 Section 16).
- *
- * @param buf    Output buffer.
- * @param buflen Available space.
- * @param value  Value to encode.
- *
- * @return Number of bytes written, or <0 on error.
- */
-static int h3_encode_varint(uint8_t *buf, size_t buflen, uint64_t value)
-{
-	if (value <= 0x3f) {
-		if (buflen < 1) {
-			return -ENOSPC;
-		}
-
-		buf[0] = (uint8_t)value;
-		return 1;
-	}
-
-	if (value <= 0x3fff) {
-		if (buflen < 2) {
-			return -ENOSPC;
-		}
-
-		buf[0] = (uint8_t)((value >> 8) | 0x40);
-		buf[1] = (uint8_t)(value & 0xff);
-		return 2;
-	}
-
-	if (value <= 0x3fffffff) {
-		if (buflen < 4) {
-			return -ENOSPC;
-		}
-
-		buf[0] = (uint8_t)((value >> 24) | 0x80);
-		buf[1] = (uint8_t)((value >> 16) & 0xff);
-		buf[2] = (uint8_t)((value >> 8) & 0xff);
-		buf[3] = (uint8_t)(value & 0xff);
-		return 4;
-	}
-
-	if (buflen < 8) {
-		return -ENOSPC;
-	}
-
-	buf[0] = (uint8_t)((value >> 56) | 0xc0);
-	buf[1] = (uint8_t)((value >> 48) & 0xff);
-	buf[2] = (uint8_t)((value >> 40) & 0xff);
-	buf[3] = (uint8_t)((value >> 32) & 0xff);
-	buf[4] = (uint8_t)((value >> 24) & 0xff);
-	buf[5] = (uint8_t)((value >> 16) & 0xff);
-	buf[6] = (uint8_t)((value >> 8) & 0xff);
-	buf[7] = (uint8_t)(value & 0xff);
-	return 8;
-}
-
-/**
- * Parse an HTTP/3 frame header (type + length).
- *
- * @param buf       Input buffer.
- * @param buflen    Available bytes.
- * @param type      Output: frame type.
- * @param frame_len Output: frame payload length.
- *
- * @return Number of bytes consumed by the frame header, or <0 on error.
- */
-static int h3_parse_frame_header(const uint8_t *buf, size_t buflen,
-				 uint64_t *type, uint64_t *frame_len)
-{
-	int consumed = 0;
-	int ret;
-
-	ret = h3_parse_varint(buf, buflen, type);
-	if (ret < 0) {
-		return ret;
-	}
-
-	consumed += ret;
-
-	ret = h3_parse_varint(buf + consumed, buflen - consumed, frame_len);
-	if (ret < 0) {
-		return ret;
-	}
-
-	consumed += ret;
-
-	return consumed;
 }
 
 /**
@@ -1052,21 +885,11 @@ static int h3_send_headers_frame(struct http_client_ctx *client,
 		return header_len;
 	}
 
-	/* Encode frame header: type=HEADERS(0x01), length=header_len */
-	frame_hdr_len = h3_encode_varint(frame_buf, sizeof(frame_buf),
-					 H3_FRAME_HEADERS);
+	frame_hdr_len = h3_encode_frame_header(frame_buf, sizeof(frame_buf), H3_FRAME_HEADERS,
+					       header_len);
 	if (frame_hdr_len < 0) {
 		return frame_hdr_len;
 	}
-
-	ret = h3_encode_varint(frame_buf + frame_hdr_len,
-			       sizeof(frame_buf) - frame_hdr_len,
-			       header_len);
-	if (ret < 0) {
-		return ret;
-	}
-
-	frame_hdr_len += ret;
 
 	/* Copy header block after frame header */
 	if (frame_hdr_len + header_len > (int)sizeof(frame_buf)) {
@@ -1105,21 +928,10 @@ static int h3_send_data_frame(struct http_client_ctx *client,
 	int frame_hdr_len;
 	int ret;
 
-	/* Encode frame header: type=DATA(0x00), length */
-	frame_hdr_len = h3_encode_varint(frame_hdr, sizeof(frame_hdr),
-					 H3_FRAME_DATA);
+	frame_hdr_len = h3_encode_frame_header(frame_hdr, sizeof(frame_hdr), H3_FRAME_DATA, length);
 	if (frame_hdr_len < 0) {
 		return frame_hdr_len;
 	}
-
-	ret = h3_encode_varint(frame_hdr + frame_hdr_len,
-			       sizeof(frame_hdr) - frame_hdr_len,
-			       length);
-	if (ret < 0) {
-		return ret;
-	}
-
-	frame_hdr_len += ret;
 
 	/* Send frame header */
 	ret = http_server_sendall(client, frame_hdr, frame_hdr_len);
@@ -2055,9 +1867,8 @@ static int h3_parse_settings(struct http_client_ctx *client,
 			     const uint8_t *buf, size_t buflen)
 {
 	struct h3_conn_ctx *h3_ctx = h3_get_conn_ctx(client);
+	struct h3_setting setting;
 	size_t pos = 0;
-	uint64_t identifier;
-	uint64_t value;
 	int ret;
 
 	if (h3_ctx == NULL) {
@@ -2069,52 +1880,38 @@ static int h3_parse_settings(struct http_client_ctx *client,
 
 	/* Parse identifier-value pairs */
 	while (pos < buflen) {
-		/* Parse identifier (varint) */
-		ret = h3_parse_varint(buf + pos, buflen - pos, &identifier);
+		ret = h3_parse_setting(buf + pos, buflen - pos, &setting);
 		if (ret < 0) {
-			LOG_DBG("[%p] H3: Failed to parse SETTINGS identifier", client);
+			LOG_DBG("[%p] H3: SETTINGS truncated", client);
 			return -H3_SETTINGS_ERROR;
 		}
 
-		pos += ret;
-
-		if (pos >= buflen) {
-			LOG_DBG("[%p] H3: SETTINGS truncated after identifier", client);
-			return -H3_SETTINGS_ERROR;
-		}
-
-		/* Parse value (varint) */
-		ret = h3_parse_varint(buf + pos, buflen - pos, &value);
-		if (ret < 0) {
-			LOG_DBG("[%p] H3: Failed to parse SETTINGS value", client);
-			return -H3_SETTINGS_ERROR;
-		}
 		pos += ret;
 
 		/* Process known settings */
-		switch (identifier) {
+		switch (setting.id) {
 		case H3_SETTINGS_QPACK_MAX_TABLE_CAPACITY:
-			h3_ctx->peer_settings.qpack_max_table_capacity = value;
-			LOG_DBG("[%p] H3: SETTINGS QPACK_MAX_TABLE_CAPACITY=%llu",
-				client, value);
+			h3_ctx->peer_settings.qpack_max_table_capacity = setting.value;
+			LOG_DBG("[%p] H3: SETTINGS QPACK_MAX_TABLE_CAPACITY=%llu", client,
+				setting.value);
 			break;
 
 		case H3_SETTINGS_MAX_FIELD_SECTION_SIZE:
-			h3_ctx->peer_settings.max_field_section_size = value;
-			LOG_DBG("[%p] H3: SETTINGS MAX_FIELD_SECTION_SIZE=%llu",
-				client, value);
+			h3_ctx->peer_settings.max_field_section_size = setting.value;
+			LOG_DBG("[%p] H3: SETTINGS MAX_FIELD_SECTION_SIZE=%llu", client,
+				setting.value);
 			break;
 
 		case H3_SETTINGS_QPACK_BLOCKED_STREAMS:
-			h3_ctx->peer_settings.qpack_blocked_streams = value;
-			LOG_DBG("[%p] H3: SETTINGS QPACK_BLOCKED_STREAMS=%llu",
-				client, value);
+			h3_ctx->peer_settings.qpack_blocked_streams = setting.value;
+			LOG_DBG("[%p] H3: SETTINGS QPACK_BLOCKED_STREAMS=%llu", client,
+				setting.value);
 			break;
 
 		default:
 			/* Unknown settings MUST be ignored per RFC 9114 */
 			LOG_DBG("[%p] H3: SETTINGS unknown id=0x%llx value=%llu",
-				client, identifier, value);
+				client, setting.id, setting.value);
 			break;
 		}
 	}
@@ -2135,57 +1932,19 @@ static int h3_parse_settings(struct http_client_ctx *client,
  */
 static int h3_send_settings(struct http_client_ctx *client, int fd)
 {
+	/* No QPACK dynamic table */
+	static const struct h3_setting settings[] = {
+		{ .id = H3_SETTINGS_QPACK_MAX_TABLE_CAPACITY, .value = 0 },
+		{ .id = H3_SETTINGS_QPACK_BLOCKED_STREAMS, .value = 0 },
+	};
 	uint8_t buf[32];
-	size_t payload_start;
-	size_t payload_len;
-	size_t len_pos;
-	size_t pos = 0;
+	int pos;
 	int ret;
 
-	/* Frame type: SETTINGS (0x04) */
-	ret = h3_encode_varint(buf + pos, sizeof(buf) - pos, H3_FRAME_SETTINGS);
-	if (ret < 0) {
-		return ret;
+	pos = h3_encode_settings_frame(buf, sizeof(buf), settings, ARRAY_SIZE(settings));
+	if (pos < 0) {
+		return pos;
 	}
-	pos += ret;
-
-	/* We'll fill in the length after building the payload */
-	len_pos = pos;
-	pos++; /* Reserve 1 byte for length (our settings fit in 1 byte) */
-
-	payload_start = pos;
-
-	/* QPACK_MAX_TABLE_CAPACITY = 0 (disable dynamic table) */
-	ret = h3_encode_varint(buf + pos, sizeof(buf) - pos,
-			       H3_SETTINGS_QPACK_MAX_TABLE_CAPACITY);
-	if (ret < 0) {
-		return ret;
-	}
-	pos += ret;
-
-	ret = h3_encode_varint(buf + pos, sizeof(buf) - pos, 0);
-	if (ret < 0) {
-		return ret;
-	}
-	pos += ret;
-
-	/* QPACK_BLOCKED_STREAMS = 0 */
-	ret = h3_encode_varint(buf + pos, sizeof(buf) - pos,
-			       H3_SETTINGS_QPACK_BLOCKED_STREAMS);
-	if (ret < 0) {
-		return ret;
-	}
-	pos += ret;
-
-	ret = h3_encode_varint(buf + pos, sizeof(buf) - pos, 0);
-	if (ret < 0) {
-		return ret;
-	}
-	pos += ret;
-
-	/* Fill in the length */
-	payload_len = pos - payload_start;
-	buf[len_pos] = (uint8_t)payload_len;
 
 	/* Send on control stream */
 	ret = zsock_send(fd, buf, pos, 0);
@@ -2194,7 +1953,7 @@ static int h3_send_settings(struct http_client_ctx *client, int fd)
 		return -errno;
 	}
 
-	LOG_DBG("[%p] H3: Sent SETTINGS frame (%zu bytes)", client, pos);
+	LOG_DBG("[%p] H3: Sent SETTINGS frame (%d bytes)", client, pos);
 
 	return 0;
 }

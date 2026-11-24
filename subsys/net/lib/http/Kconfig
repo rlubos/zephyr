@@ -257,6 +257,7 @@ config HTTP_SERVER_VERSION_3
 	bool "HTTP/3 support"
 	depends on QUIC
 	select NET_SOCKETS_SOCKOPT_TLS
+	select HTTP3_COMMON
 	default y
 	help
 	  Support HTTP/3 version. This depends on QUIC transport protocol support.
@@ -532,6 +533,10 @@ config HTTP_SERVER_COMPLETE_STATUS_PHRASES
 
 endif
 
+# Hidden option for the HTTP/3 frame code shared by the HTTP/3 implementations
+config HTTP3_COMMON
+	bool
+
 # Hidden option for the HTTP/2 frame and HPACK code shared by server and client
 config HTTP2_COMMON
 	bool
@@ -540,7 +545,7 @@ config HTTP2_COMMON
 config HTTP
 	bool
 	depends on (HTTP_PARSER_URL || HTTP_PARSER || HTTP_CLIENT || \
-		HTTP_CLIENT_MULTIPROTOCOL || HTTP_SERVER)
+		HTTP_CLIENT_MULTIPROTOCOL || HTTP_SERVER || HTTP3_COMMON)
 	default y
 
 module = NET_HTTP
